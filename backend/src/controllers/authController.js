@@ -1,12 +1,13 @@
 import User from "../models/User.js";
+import RestaurantMembership from "../models/RestaurantMembership.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
+// Register Owner
 export const registerUser = async (req, res) => {
   try {
     const { name, email, password } = req.body;
 
-    // Check required fields
     if (!name || !email || !password) {
       return res.status(400).json({
         success: false,
@@ -14,7 +15,13 @@ export const registerUser = async (req, res) => {
       });
     }
 
-    // Check existing user
+    if (password.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: "Password must be at least 6 characters",
+      });
+    }
+
     const existingUser = await User.findOne({
       email: email.toLowerCase(),
     });
@@ -26,10 +33,8 @@ export const registerUser = async (req, res) => {
       });
     }
 
-    // Hash password
     const hashedPassword = await bcrypt.hash(password, 12);
 
-    // Create user
     const user = await User.create({
       name,
       email,
@@ -37,12 +42,9 @@ export const registerUser = async (req, res) => {
       role: "owner",
     });
 
-    // Generate token
-    const token = jwt.sign(
-      { id: user._id, role: user.role },
-      process.env.JWT_SECRET,
-      { expiresIn: "7d" },
-    );
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
+      expiresIn: "7d",
+    });
 
     return res.status(201).json({
       success: true,
@@ -53,6 +55,7 @@ export const registerUser = async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        memberships: [],
       },
     });
   } catch (error) {
@@ -63,11 +66,11 @@ export const registerUser = async (req, res) => {
   }
 };
 
+// Login User
 export const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    // Check required fields
     if (!email || !password) {
       return res.status(400).json({
         success: false,
@@ -75,19 +78,17 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    // Find user
     const user = await User.findOne({
       email: email.toLowerCase(),
     });
 
-    if (!user) {
+    if (!user || !user.isActive) {
       return res.status(401).json({
         success: false,
         message: "Invalid email or password",
       });
     }
 
-    // Check password
     const isPasswordValid = await bcrypt.compare(password, user.password);
 
     if (!isPasswordValid) {
@@ -97,12 +98,33 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    // Generate token
-    const token = jwt.sign(
-      { id: user._id, role: user.role },
-      process.env.JWT_SECRET,
-      { expiresIn: "7d" },
-    );
+    // let customRole = null;
+
+    // if (user.customRole) {
+    //   customRole = await Role.findOne({
+    //     _id: user.customRole,
+    //     isActive: true,
+    //   }).populate("permissions", "name slug module");
+    // }
+
+    const memberships = await RestaurantMembership.find({
+      userId: user._id,
+      isActive: true,
+    })
+      .populate("restaurantId", "name slug status")
+      .populate({
+        path: "roleId",
+        match: { isActive: true },
+        select: "name slug scope permissions",
+        populate: {
+          path: "permissions",
+          select: "name slug module scope",
+        },
+      });
+
+    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
+      expiresIn: "7d",
+    });
 
     return res.status(200).json({
       success: true,
@@ -113,6 +135,9 @@ export const loginUser = async (req, res) => {
         name: user.name,
         email: user.email,
         role: user.role,
+        memberships: memberships.filter(
+          (membership) => membership.restaurantId && membership.roleId,
+        ),
       },
     });
   } catch (error) {
@@ -123,14 +148,41 @@ export const loginUser = async (req, res) => {
   }
 };
 
+// Get Logged-in User Profile
+
 export const getProfile = async (req, res) => {
-  return res.status(200).json({
-    success: true,
-    user: {
-      id: req.user._id,
-      name: req.user.name,
-      email: req.user.email,
-      role: req.user.role,
-    },
-  });
+  try {
+    const memberships = await RestaurantMembership.find({
+      userId: req.user._id,
+      isActive: true,
+    })
+      .populate("restaurantId", "name slug status")
+      .populate({
+        path: "roleId",
+        match: { isActive: true },
+        select: "name slug scope permissions",
+        populate: {
+          path: "permissions",
+          select: "name slug module scope",
+        },
+      });
+
+    return res.status(200).json({
+      success: true,
+      user: {
+        id: req.user._id,
+        name: req.user.name,
+        email: req.user.email,
+        role: req.user.role,
+        memberships: memberships.filter(
+          (membership) => membership.restaurantId && membership.roleId,
+        ),
+      },
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
 };
